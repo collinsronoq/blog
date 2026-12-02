@@ -19,6 +19,11 @@ app.addHook('preHandler',async(request)=>{
   for(const name of ['id','revisionId']) { const value=params(request)?.[name]; if(value!==undefined && !z.string().uuid().safeParse(value).success) throw new HttpError(422,`Invalid ${name}`); }
 });
 app.get('/health',async()=>({ok:true}));
+// Health says the process is up. Readiness also needs the database and its latest schema.
+app.get('/ready',async(request,reply)=>{
+  try { await pool.query('SELECT model FROM stage_attempt LIMIT 0'); return {ready:true}; }
+  catch(error) { request.log.error(error); return reply.status(503).send({ready:false}); }
+});
 
 async function scope(slug:string, token?:string, role?:'editor'|'publisher') {
   const pub=(await pool.query('SELECT * FROM publication WHERE slug=$1',[slug])).rows[0];
@@ -218,7 +223,10 @@ app.get('/v1/publications/:publication/models/:model/generations',async(request)
 });
 app.get('/v1/publications/:publication/articles',async(request)=>{
   const {pub}=await scope(params(request).publication); const q=filterSchema.parse(request.query);
-  return (await pool.query(`SELECT a.slug,a.format,r.title,r.summary,r.number,r.created_at FROM article a JOIN revision r ON r.id=a.public_revision_id AND r.publication_id=a.publication_id WHERE a.publication_id=$1 AND ($2::text IS NULL OR a.slug>$2) AND ($3::text IS NULL OR a.format=$3) AND ($4::text IS NULL OR EXISTS(SELECT 1 FROM article_model am JOIN catalog_model m ON m.id=am.model_id AND m.publication_id=am.publication_id WHERE am.publication_id=a.publication_id AND am.article_id=a.id AND m.stable_id=$4)) ORDER BY a.slug LIMIT 21`,[pub.id,q.cursor??null,q.format??null,q.model??null])).rows;
+  const rows=(await pool.query(`SELECT a.slug,a.format,r.title,r.summary,r.number,r.created_at FROM article a JOIN revision r ON r.id=a.public_revision_id AND r.publication_id=a.publication_id WHERE a.publication_id=$1 AND ($2::text IS NULL OR a.slug>$2) AND ($3::text IS NULL OR a.format=$3) AND ($4::text IS NULL OR EXISTS(SELECT 1 FROM article_model am JOIN catalog_model m ON m.id=am.model_id AND m.publication_id=am.publication_id WHERE am.publication_id=a.publication_id AND am.article_id=a.id AND m.stable_id=$4)) ORDER BY a.slug LIMIT 21`,[pub.id,q.cursor??null,q.format??null,q.model??null])).rows;
+  const items=rows.slice(0,20);
+  // The extra row only shows that another page exists.
+  return {items,nextCursor:rows.length>items.length?items[items.length-1].slug:null};
 });
 app.get('/v1/publications/:publication/articles/:slug',async(request)=>{
   const {pub}=await scope(params(request).publication); const row=(await pool.query(`SELECT a.slug,a.format,r.title,r.summary,r.body,r.number,rel.correction_note FROM article a JOIN revision r ON r.id=a.public_revision_id AND r.publication_id=a.publication_id LEFT JOIN release rel ON rel.publication_id=a.publication_id AND rel.revision_id=r.id WHERE a.publication_id=$1 AND a.slug=$2`,[pub.id,params(request).slug])).rows[0];

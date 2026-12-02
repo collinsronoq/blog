@@ -118,7 +118,7 @@ Public, under `/v1/publications/{publication}`:
 
 | Route | Purpose |
 |---|---|
-| `GET /articles` | Published articles; filter by `format` or `model` |
+| `GET /articles` | `{items, nextCursor}`, 20 per page; filter by `format` or `model`, page with `cursor` |
 | `GET /articles/{slug}` | One published article |
 | `GET /models` | Catalog models |
 | `GET /models/{model}/generations` | Generations and variants |
@@ -140,7 +140,7 @@ Editorial, under `/v1/editor/publications/{publication}`, with a bearer token:
 | `POST /articles/{id}/unpublish` | Withdraw, with a `reason` |
 | `POST /sources/bmw-newsroom/poll` | Poll the live feed, if enabled |
 
-Commands accept an `Idempotency-Key` header.
+Commands accept an `Idempotency-Key` header. `GET /health` reports that the API is up; `GET /ready` also checks the database and schema.
 
 ## Configuration
 
@@ -153,12 +153,16 @@ Commands accept an `Idempotency-Key` header.
 | `PUBLISHING_ENABLED` | Must be `true` to publish; production stays disabled |
 | `LIVE_SOURCE_MODE` | `true` allows polling the Newsroom feed |
 | `LIVE_MODEL_MODE`, `OPENAI_API_KEY` | Allow live model calls |
+| `WORKER_RETRY_DELAY_SECONDS` | First retry delay for transient failures; defaults to 5 and doubles |
+| `TEST_DATABASE_URL` | Database for `pnpm test`; its name must end in `_test` |
 
 `pnpm api` and `pnpm worker` read `.env`. Other commands use the shell environment. Never commit `.env`.
 
 ## Tests
 
-> **Warning:** the tests erase workflow data. Point `DATABASE_URL` at a disposable database, not one you care about.
+```bash
+docker compose up -d postgres
+```
 
 ```bash
 pnpm build
@@ -168,7 +172,7 @@ pnpm build
 pnpm test
 ```
 
-The database must be migrated and seeded first. Tests use fixtures and call no live provider.
+Tests erase data, so they use a separate `blog_test` database, which they create, migrate and seed themselves. They ignore `DATABASE_URL`; set `TEST_DATABASE_URL` to use another server. Tests use fixtures and call no live provider.
 
 ## Documents
 
@@ -180,4 +184,4 @@ The database must be migrated and seeded first. Tests use fixtures and call no l
 | [Agent and evidence contracts](docs/04-agents.md) | Stage inputs, outputs and release checks |
 | [Delivery and acceptance](docs/05-delivery.md) | Phases and acceptance criteria |
 
-Documents 01 to 05 are the specification and describe more than is built. Dated reports record what was done: [Phase 1](docs/06-implementation-report.md), [Phase 2](docs/07-phase2-report.md), [Phase 3](docs/08-phase3-report.md), [release safety](docs/09-release-safety-report.md), [API safety](docs/10-api-safety-report.md), [verification rules](docs/11-verification-report.md) and [model check](docs/12-model-check-report.md).
+Documents 01 to 05 are the specification and describe more than is built. Dated reports record what was done: [Phase 1](docs/06-implementation-report.md), [Phase 2](docs/07-phase2-report.md), [Phase 3](docs/08-phase3-report.md), [release safety](docs/09-release-safety-report.md), [API safety](docs/10-api-safety-report.md), [verification rules](docs/11-verification-report.md), [model check](docs/12-model-check-report.md) and [reliability](docs/13-reliability-report.md).

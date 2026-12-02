@@ -6,14 +6,19 @@ import { pitchKey, publishingEnabled, releasable } from '@blog/publishing';
 
 const connectionString=process.env.DATABASE_URL??'postgres://blog:blog@localhost:55432/blog';
 const boss=new PgBoss({connectionString,archiveCompletedAfterSeconds:3600,deleteAfterDays:1});
+boss.on('error',error=>console.error(`queue error: ${error.message}`));
 await boss.start();
 await boss.createQueue('workflow');
 const delay=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
+// Failures that repeating the same inputs cannot fix. They wait for a person instead of being retried.
+class PermanentError extends Error {}
+const configuredDelay=Number(process.env.WORKER_RETRY_DELAY_SECONDS);
+const retry={retryLimit:3,retryDelay:Number.isInteger(configuredDelay)&&configuredDelay>0?configuredDelay:5,retryBackoff:true};
 
 async function relay() {
   const rows=(await pool.query(`SELECT id,run_id,stage FROM outbox WHERE delivered_at IS NULL ORDER BY created_at LIMIT 20`)).rows;
   for(const row of rows) {
-    await boss.send('workflow',{runId:row.run_id,stage:row.stage},{singletonKey:row.id});
+    await boss.send('workflow',{runId:row.run_id,stage:row.stage},{singletonKey:row.id,...retry});
     await pool.query('UPDATE outbox SET delivered_at=now() WHERE id=$1',[row.id]);
   }
 }
@@ -82,7 +87,7 @@ async function step(runId:string, stage:string) {
         await client.query(`UPDATE workflow_run SET status='completed',reason=$1,updated_at=now() WHERE id=$2`,[reason,runId]);
       });
     } else if(stage==='poll') {
-      if(process.env.LIVE_SOURCE_MODE!=='true'||!Array.isArray(scope.config.sourceAdapters)||!scope.config.sourceAdapters.includes('bmw-newsroom')) throw new Error('Live source polling is disabled');
+      if(process.env.LIVE_SOURCE_MODE!=='true'||!Array.isArray(scope.config.sourceAdapters)||!scope.config.sourceAdapters.includes('bmw-newsroom')) throw new PermanentError('Live source polling is disabled');
       const entries=parseNewsroomFeed(await fetchNewsroomFeed(),5);
       let accepted=0;
       for(const entry of entries) await transaction(async client=>{
@@ -155,7 +160,7 @@ async function step(runId:string, stage:string) {
       const pitch=run.pitch_id?(await pool.query('SELECT * FROM pitch WHERE publication_id=$1 AND id=$2',[scope.id,run.pitch_id])).rows[0]:null;
       const storyId=pitch?.selected_story_id??(await pool.query('SELECT story_id FROM story_source WHERE publication_id=$1 AND source_item_id=$2 ORDER BY story_id LIMIT 1',[scope.id,item.id])).rows[0]?.story_id;
       const brief=(await pool.query('SELECT output FROM research_brief WHERE publication_id=$1 AND story_id=$2 AND source_version_id=$3',[scope.id,storyId,run.source_version_id])).rows[0];
-      if(!brief) throw new Error('Saved research is missing');
+      if(!brief) throw new PermanentError('Saved research is missing');
       const draft=pitch?fixtureEvergreenDraft(scope,pitch,brief.output):fixtureDraft(scope,item.snapshot);
       await transaction(async client=>{
         let article=(await client.query('SELECT id,current_revision_id FROM article WHERE publication_id=$1 AND story_id=$2 FOR UPDATE',[scope.id,storyId])).rows[0];
@@ -190,21 +195,21 @@ async function step(runId:string, stage:string) {
     } else if(stage==='release') {
       await transaction(async client=>{
         const article=(await client.query('SELECT * FROM article WHERE publication_id=$1 AND id=$2 FOR UPDATE',[scope.id,run.article_id])).rows[0];
-        if(!article || article.current_revision_id!==run.revision_id || article.release_generation!==run.release_generation || !publishingEnabled()) throw new Error('Release no longer eligible');
+        if(!article || article.current_revision_id!==run.revision_id || article.release_generation!==run.release_generation || !publishingEnabled()) throw new PermanentError('Release no longer eligible');
         // Release policy is read now, not from the run's pinned config. The row lock holds off config changes until commit.
         const policy=(await client.query('SELECT config FROM publication WHERE id=$1 FOR SHARE',[scope.id])).rows[0].config.release;
-        if(policy?.pause===true) throw new Error('Publication releases are paused');
+        if(policy?.pause===true) throw new PermanentError('Publication releases are paused');
         const verification=(await client.query('SELECT outcome,findings FROM verification WHERE publication_id=$1 AND revision_id=$2',[scope.id,run.revision_id])).rows[0];
         const overrides=(await client.query('SELECT finding_id FROM finding_override WHERE publication_id=$1 AND revision_id=$2',[scope.id,run.revision_id])).rows.map(row=>row.finding_id);
         const approval=(await client.query('SELECT 1 FROM approval WHERE publication_id=$1 AND revision_id=$2',[scope.id,run.revision_id])).rowCount;
-        if(!releasable(verification,overrides) || !approval) throw new Error('Verification or approval missing');
+        if(!releasable(verification,overrides) || !approval) throw new PermanentError('Verification or approval missing');
         const assets=(await client.query(`SELECT count(*)::int AS total,count(*) FILTER(WHERE a.rights_decision='approved' AND a.subject_match='matched' AND a.rights_proof IS NOT NULL)::int AS eligible FROM revision_asset ra JOIN asset a ON a.publication_id=ra.publication_id AND a.id=ra.asset_id WHERE ra.publication_id=$1 AND ra.revision_id=$2`,[scope.id,run.revision_id])).rows[0];
-        if(assets.total!==assets.eligible || (assets.total===0 && policy?.imageOptional===false)) throw new Error('Asset rights or image policy block release');
+        if(assets.total!==assets.eligible || (assets.total===0 && policy?.imageOptional===false)) throw new PermanentError('Asset rights or image policy block release');
         if(article.public_revision_id!==run.revision_id) {
           const note=run.correction_note;
           // An unpublished article has no public pointer, so its last release is the prior public revision.
           const prior=article.public_revision_id??(await client.query('SELECT revision_id FROM release WHERE publication_id=$1 AND article_id=$2 ORDER BY created_at DESC LIMIT 1',[scope.id,article.id])).rows[0]?.revision_id??null;
-          if(prior && !note) throw new Error('Correction note required');
+          if(prior && !note) throw new PermanentError('Correction note required');
           // A revision is released once. The unique constraint rejects bringing back a withdrawn one.
           await client.query('INSERT INTO release(publication_id,article_id,revision_id,prior_revision_id,correction_note) VALUES($1,$2,$3,$4,$5)',[scope.id,article.id,run.revision_id,prior,note]);
           await client.query(`UPDATE article SET public_revision_id=$1,status='published' WHERE id=$2`,[run.revision_id,article.id]);
@@ -217,11 +222,18 @@ async function step(runId:string, stage:string) {
   } catch(error) {
     await pool.query(`UPDATE workflow_run SET status='failed',attempt=attempt+1,reason=$1,updated_at=now() WHERE id=$2`,[(error as Error).message,runId]);
     await pool.query(`UPDATE stage_attempt SET status='failed',reason=$1,completed_at=now() WHERE publication_id=$2 AND run_id=$3 AND stage=$4 AND attempt=$5`,[(error as Error).message,scope.id,runId,stage,run.attempt+1]);
-    throw error;
+    if(!(error instanceof PermanentError) && (error as Error).name!=='ZodError') throw error;
   }
 }
 
 await boss.work('workflow',async jobs=>{for(const job of jobs){const data=job.data as {runId:string;stage:string};await step(data.runId,data.stage);if(process.env.WORKER_STOP_AFTER_STAGE===data.stage) process.exit(78);}});
 console.log('worker ready');
 let lastScheduleCheck=0;
-while(true){await relay();if(Date.now()-lastScheduleCheck>30_000){await scheduleDueProposals();lastScheduleCheck=Date.now();}await delay(500);}
+while(true){
+  // A passing database failure must not end the loop. Undelivered rows stay in the outbox for the next pass.
+  try {
+    await relay();
+    if(Date.now()-lastScheduleCheck>30_000){await scheduleDueProposals();lastScheduleCheck=Date.now();}
+    await delay(500);
+  } catch(error) { console.error(`worker loop failed: ${(error as Error).message}`); await delay(2000); }
+}

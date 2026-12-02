@@ -56,8 +56,8 @@ describe('Phase 3 evergreen workflow',()=>{
         article.current_revision_id=current;
       }
       const release=await call(editor('bmw-world')+'/articles/'+guide.id+'/revisions/'+guide.current_revision_id+'/publish','POST',{});expect(release.status).toBe(202);await complete('bmw-world',release.data.runId);
-      const filtered=await call('/v1/publications/bmw-world/articles?format=model-guide&model=bmw-3-series');expect(filtered.data.map((x:any)=>x.slug)).toEqual([guide.slug]);
-      expect((await call('/v1/publications/bmw-world/articles?format=technology-explainer')).data).toHaveLength(0);
+      const filtered=await call('/v1/publications/bmw-world/articles?format=model-guide&model=bmw-3-series');expect(filtered.data.items.map((x:any)=>x.slug)).toEqual([guide.slug]);
+      expect((await call('/v1/publications/bmw-world/articles?format=technology-explainer')).data.items).toHaveLength(0);
       const scheduled=await until(async()=>{const r=await call(editor('second-test')+'/pitches?origin=scheduled');return r.data.length?r.data[0]:undefined});
       expect(scheduled.angle).toContain('series');expect(scheduled.model_ids).toContain(secondModel.id);
       expect((await pool.query('SELECT count(*)::int AS n FROM workflow_run WHERE pitch_id=$1',[scheduled.id])).rows[0].n).toBe(0);

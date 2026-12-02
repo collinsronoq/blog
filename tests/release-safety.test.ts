@@ -12,8 +12,8 @@ async function call(path:string,method='GET',body?:unknown) {const r=await fetch
 async function until<T>(fn:()=>Promise<T|undefined>,timeout=45000):Promise<T> {const end=Date.now()+timeout;while(Date.now()<end){const value=await fn();if(value!==undefined)return value;await new Promise(resolve=>setTimeout(resolve,250));}throw new Error('Timed out waiting for run');}
 const run=async(id:string)=>(await call(editorial+'/runs/'+id)).data;
 const completed=(id:string)=>until(async()=>{const r=await run(id);return r.status==='completed'?r:undefined});
-// Waits out the queue's automatic retries: one attempt plus two retries.
-const exhausted=(id:string)=>until(async()=>{const r=await run(id);return r.status==='failed'&&r.attempt>=3?r:undefined});
+// Release refusals are permanent, so one attempt settles the run.
+const refused=(id:string)=>until(async()=>{const r=await run(id);return r.status==='failed'?r:undefined});
 async function setPause(pause:boolean) {
   await pool.query(`WITH updated AS (UPDATE publication SET config=jsonb_set(config,'{release,pause}',to_jsonb($1::boolean)),config_version=config_version+1 WHERE slug='bmw-world' RETURNING id,config_version,config) INSERT INTO publication_config_version(publication_id,version,config) SELECT * FROM updated`,[pause]);
 }
@@ -40,10 +40,10 @@ describe('Release safety',()=>{
       const first=article.current_revision_id;await approve(first);
       await completed((await publish(first)).data.runId);
 
-      // Automatic retries must not turn the failure message into a correction note.
+      // A failed release must not turn the failure message into a correction note.
       const second=await revise();
       expect((await publish(second,{correctionNote:'   '})).status).toBe(422);
-      const noNote=await exhausted((await publish(second)).data.runId);
+      const noNote=await refused((await publish(second)).data.runId);
       expect(noNote.reason).toBe('Correction note required');
       expect((await publicRead()).data.number).toBe(1);
 
@@ -52,7 +52,7 @@ describe('Release safety',()=>{
       const queued=await publish(second,{correctionNote:'Corrected the title.'});expect(queued.status).toBe(202);
       await setPause(true);
       worker=start('worker');
-      expect((await exhausted(queued.data.runId)).reason).toBe('Publication releases are paused');
+      expect((await refused(queued.data.runId)).reason).toBe('Publication releases are paused');
       expect((await publicRead()).data.number).toBe(1);
       await setPause(false);
       expect((await call(editorial+'/runs/'+queued.data.runId+'/retry','POST',{})).status).toBe(202);
@@ -65,15 +65,15 @@ describe('Release safety',()=>{
       const outstanding=await publish(third,{correctionNote:'Third version.'});
       expect((await call(path+'/unpublish','POST',{reason:'Editorial withdrawal'})).status).toBe(200);
       worker=start('worker');
-      await exhausted(outstanding.data.runId);
+      await refused(outstanding.data.runId);
       expect((await publicRead()).status).toBe(404);
       expect((await call(editorial+'/runs/'+outstanding.data.runId+'/retry','POST',{})).status).toBe(202);
-      await until(async()=>{const r=await run(outstanding.data.runId);return r.status==='failed'&&r.attempt>3?r:undefined});
+      await until(async()=>{const r=await run(outstanding.data.runId);return r.status==='failed'&&r.attempt>=2?r:undefined});
       expect((await publicRead()).status).toBe(404);
 
       // A withdrawn revision stays withdrawn. A new one needs a note and a fresh request.
       const fourth=await revise();
-      const missing=await exhausted((await publish(fourth)).data.runId);
+      const missing=await refused((await publish(fourth)).data.runId);
       expect(missing.reason).toBe('Correction note required');
       await completed((await publish(fourth,{correctionNote:'Restored with corrections.'})).data.runId);
       expect((await publicRead()).data).toMatchObject({number:4,correction_note:'Restored with corrections.'});
