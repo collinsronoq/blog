@@ -1,0 +1,1 @@
+{"name":"@blog/worker","version":"0.1.0","type":"module","scripts":{"build":"tsc -p tsconfig.json","dev":"node --env-file-if-exists=../../.env dist/index.js"},"dependencies":{"@blog/db":"workspace:*","@blog/editorial":"workspace:*","@blog/integrations":"workspace:*","@blog/publishing":"workspace:*","pg-boss":"10.4.2","pg":"8.16.3"}}
