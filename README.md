@@ -174,6 +174,8 @@ pnpm test
 
 Tests erase data, so they use a separate `blog_test` database, which they create, migrate and seed themselves. They ignore `DATABASE_URL`; set `TEST_DATABASE_URL` to use another server. Tests use fixtures and call no live provider.
 
+GitHub Actions runs the build and tests on every push and pull request.
+
 ## Documents
 
 | Document | Contents |
